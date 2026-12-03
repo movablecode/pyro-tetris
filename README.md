@@ -57,6 +57,11 @@ still acts normally). Pyro key events carry no autorepeat flag, so `r` held
 down can never restart a live game — confirmation requires the distinct Enter
 key. At game over, `r` restarts instantly as before.
 
+A one-line status message at the bottom of the board gives unobtrusive
+feedback — `paused` / `resumed`, `restart? press Enter`, `restart cancelled`,
+`restarted`, `hold unavailable` — cleared by the next key press. It never
+overlaps the pause or game-over banners and shows nothing at game over.
+
 The window shows the next queue (5), hold slot (dimmed when already used),
 score/lines/level, a ghost landing outline, and pause / game-over banners.
 

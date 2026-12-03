@@ -210,8 +210,14 @@ M._on_key = function(ev)
         M._draw()
         return
     end
-    -- Any other key cancels a pending confirmation, then acts normally.
-    M._await_restart = false
+    -- Any other key cancels a pending confirmation (with a clear note) and
+    -- still acts normally. A more actionable flash from the key's own action
+    -- below (e.g. "hold unavailable") intentionally overrides the note.
+    -- Suppressed at game over so the banner stays the only board message.
+    if M._await_restart then
+        M._await_restart = false
+        if not g.state.over then M._flash = "restart cancelled" end
+    end
     if ch == " " or k == "Space" then
         g:hard_drop()
     elseif k == "Left" then
@@ -227,7 +233,11 @@ M._on_key = function(ev)
     elseif ch == "c" then
         if not g:hold() then M._flash = "hold unavailable" end
     elseif ch == "p" then
-        g:toggle_pause()
+        -- toggle_pause is a no-op when over; skip the flash so a dead key
+        -- never prints "resumed" under the game-over banner.
+        if not g.state.over then
+            M._flash = g:toggle_pause() and "paused" or "resumed"
+        end
     end
     M._draw()
 end

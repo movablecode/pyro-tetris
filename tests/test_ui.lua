@@ -447,5 +447,104 @@ t("Enter key event shape from Pyro (key=Enter, no text) confirms", function()
     eq(g.state.score, 0, "key=Enter with no text confirms")
 end)
 
+-- collect printed texts from recorded draws (mock.drawn)
+local function printed_texts(mock)
+    local texts = {}
+    for _, d in ipairs(mock.drawn) do
+        if d.op == "print" and type(d[3]) == "string" then texts[#texts + 1] = d[3] end
+    end
+    return texts
+end
+
+t("status feedback: p shows paused, second p shows resumed, overlay intact",
+function()
+    local M, mock = load_ui()
+    mock.command_fn()
+    local g, k = M._game, mock.on_key
+    k({ text = "p" })
+    eq(M._flash, "paused", "pause flash")
+    mock.drawn = {}
+    M._draw()
+    local texts = printed_texts(mock)
+    local flash_row, overlay = false, false
+    for _, d in ipairs(mock.drawn) do
+        if d.op == "print" and d[3] == "paused" and d[2] == require("engine").VISIBLE_ROWS then
+            flash_row = true
+        end
+        if d.op == "print" and d[3] == " PAUSED " then overlay = true end
+    end
+    truthy(flash_row, "flash drawn on status row")
+    truthy(overlay, "board overlay preserved alongside flash")
+    k({ text = "p" })
+    eq(M._flash, "resumed", "resume flash")
+    eq(g.state.paused, false, "pause behavior unchanged")
+end)
+
+t("cancel-and-act shows 'restart cancelled' feedback", function()
+    local M, mock = load_ui()
+    mock.command_fn()
+    local g, k = M._game, mock.on_key
+    k({ key = "Space", text = " " })
+    k({ text = "r" })
+    eq(M._flash, "restart? press Enter", "arm flash")
+    local x0, score0 = g.state.piece.x, g.state.score
+    k({ key = "Left" })
+    eq(M._flash, "restart cancelled", "cancel feedback")
+    eq(g.state.piece.x, x0 - 1, "cancel-and-act: Left moved")
+    eq(g.state.score, score0, "no restart")
+    eq(M._await_restart, false)
+    -- next unrelated key leaves no stale flash text behind
+    k({ text = "p" })
+    eq(M._flash, "paused", "flash belongs to newest key")
+end)
+
+t("more actionable flash wins: cancel + hold unavailable in one press",
+function()
+    local M, mock = load_ui()
+    mock.command_fn()
+    local k = mock.on_key
+    k({ text = "c" })            -- consume hold
+    k({ text = "r" })            -- arm
+    k({ text = "c" })            -- cancels AND hold fails
+    eq(M._flash, "hold unavailable", "action flash overrides cancel note")
+    eq(M._await_restart, false, "still cancelled")
+end)
+
+t("no misleading feedback at game over; banner not masked", function()
+    local M, mock = load_ui()
+    mock.command_fn()
+    local g, k = M._game, mock.on_key
+    k({ text = "r" })            -- arm mid-game
+    g.state.over = true
+    k({ text = "p" })            -- dead key under game over
+    eq(M._flash, nil, "no paused/resumed flash at game over")
+    eq(g.state.paused, false)
+    k({ text = "m" })            -- cancels, but note suppressed at over
+    eq(M._await_restart, false, "still cancelled")
+    eq(M._flash, nil, "no cancel note at game over")
+    mock.drawn = {}
+    M._draw()
+    local banner = false
+    for _, d in ipairs(mock.drawn) do
+        if d.op == "print" and d[3] == " GAME OVER " then banner = true end
+    end
+    truthy(banner, "game-over banner intact")
+    k({ text = "r" })            -- instant restart path still works
+    eq(g.state.over, false)
+    eq(M._flash, "restarted")
+end)
+
+t("Enter without pending confirmation is silent and inert", function()
+    local M, mock = load_ui()
+    mock.command_fn()
+    local g, k = M._game, mock.on_key
+    k({ key = "Space", text = " " })
+    local score = g.state.score
+    M._flash = nil
+    k({ key = "Enter" })
+    eq(M._flash, nil, "no flash")
+    eq(g.state.score, score, "inert")
+end)
+
 print(fails == 0 and "ALL UI TESTS PASSED" or (fails .. " FAILURES"))
 os.exit(fails == 0 and 0 or 1)
