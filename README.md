@@ -4,6 +4,11 @@ Tetris for the [Pyro](https://github.com/movablecode/pyro) editor's `pyro.tui`
 subsystem: rules in a pure-Lua engine, UI in a Pyro main-VM plugin. No
 permissions, no FFI, no fs/process dependencies.
 
+**Requires Pyro >= 0.5.106** (`min_pyro` in the manifest): the plugin needs
+the main-VM TUI timer API (`pyro.tui.set_interval` / `clear_interval`) for
+idle gravity. On older Pyro builds the plugin still loads and declines
+gracefully (see *Gravity timing*), but the game cannot fall.
+
 ## Files
 
 | File                  | Role                                             |
@@ -12,7 +17,7 @@ permissions, no FFI, no fs/process dependencies.
 | `engine.lua`          | Rules engine (seeded 7-bag, SRS kicks, scoring)  |
 | `pyro-plugin.moon`    | Pyro plugin manifest (lazy, `vm: "main"`)        |
 | `tests/test_ui.lua`   | UI tests against a mocked `pyro.tui` (LuaJIT)    |
-| `tests/test_engine.lua` | Engine tests (LuaJIT)                          |
+| `tests/test_engine.lua` | Engine tests (LuaJIT + Lua 5.1)              |
 | `ENGINE.md`           | Engine API reference                             |
 
 ## Install
@@ -59,9 +64,10 @@ a **deterministic fixed timestep**: one `game:tick(0.05)` per 50 ms interval
 * Same key sequence ⇒ same game (the engine's `tick(dt)` is deterministic).
 * If the app is busy and intervals coalesce, the core runs exactly one
   catch-up callback — gravity visibly slows instead of bursting.
-* If `pyro.tui.set_interval` is unavailable (Pyro < timer support), the
-  plugin **clearly declines**: the board and controls still render, a
-  "no timer support" notice is shown, and nothing falls.
+* If `pyro.tui.set_interval` is unavailable (Pyro < 0.5.106, below the
+  manifest's `min_pyro`), the plugin **clearly declines**: the board and
+  controls still render, a "no timer support" notice is shown, and nothing
+  falls.
 
 Timer lifecycle: opened once per game session, cleared on `q`/Esc close, on
 reopen (`open` closes any previous session first), and via the plugin's
@@ -70,12 +76,16 @@ close/reload/release as a safety net.
 
 ## Tests
 
-From the repository root (LuaJIT):
+From the repository root:
 
 ```sh
 luajit tests/test_engine.lua   # engine rules (owned by engine slice)
+lua5.1  tests/test_engine.lua  # same engine suite under Lua 5.1
 luajit tests/test_ui.lua       # UI shell against a mocked pyro.tui
 ```
+
+Current status: 35 engine tests (pass under both LuaJIT and Lua 5.1),
+11 UI tests (LuaJIT).
 
 `tests/test_ui.lua` loads `init.lua` in a sandboxed environment with a mock
 `pyro` table (recording draws, capturing the key callback, simulating timer
@@ -112,6 +122,30 @@ Two test-harness lessons encoded here: timers registered *before*
 must match the real `pyro.tui.box(x, y, w, h, title, fg, bg)` signature —
 the real-window run caught a missing `title` argument that a lenient mock
 had missed (fixed in `init.lua`).
+
+## Release package
+
+The release artifact is a `.tar.gz` whose entries sit under a single
+`tetris/` wrapper folder containing `pyro-plugin.moon` at its root:
+
+```
+tetris/pyro-plugin.moon
+tetris/init.lua
+tetris/engine.lua
+tetris/ENGINE.md
+tetris/README.md
+tetris/LICENSE
+tetris/tests/...
+```
+
+This matches Pyro's installer (`package_mgr::extract_archive_to_dir`):
+files land in `plugins/installed/tetris/` named from the manifest `name`,
+and a single wrapper folder holding `pyro-plugin.moon` is promoted
+correctly (GitHub auto-generated tag tarballs would also work via the same
+rule). For index publication, `tarball_url` must end in `.tar.gz`, `.tgz`,
+or `.zip` (the installer infers the format from the lowercased URL suffix,
+defaulting to `tar.gz`), and the index `sha256` is verified against the
+downloaded bytes.
 
 ## Status / roadmap
 
