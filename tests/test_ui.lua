@@ -152,7 +152,8 @@ t("keys: move, soft/hard drop, rotate, hold, pause, restart", function()
     local held_name = g.state.piece.name
     k({ text = "c" });    eq(g.state.held, held_name)
     k({ text = "p" });    truthy(g.state.paused, "paused")
-    k({ text = "r" });    eq(g.state.score, 0); eq(g.state.paused, false)
+    k({ text = "r" });    truthy(g.state.paused, "armed restart does not fire")
+    k({ key = "Enter" }); eq(g.state.score, 0); eq(g.state.paused, false)
     -- hard drop locks a piece => board gains cells
     local before = 0
     for y = 1, 22 do for x = 1, 10 do
@@ -294,7 +295,11 @@ function()
     eq(g.state.piece.rot, rot, "shift+z rotates back CCW")
     eq(g.state.can_hold, false, "hold consumed")
     k({ text = "R" })
-    eq(g.state.paused, false, "shift+r restarts out of pause")
+    eq(M._await_restart, true, "uppercase R only arms confirmation")
+    eq(g.state.can_hold, false, "not restarted yet")
+    k({ key = "Enter" })
+    eq(M._await_restart, false, "confirmation consumed")
+    eq(g.state.can_hold, true, "Enter confirms: restarted")
     eq(g.state.score, 0)
     eq(g.state.can_hold, true, "restart resets hold")
 end)
@@ -343,6 +348,103 @@ t("unknown keys are ignored: state unchanged, UI stays open", function()
     eq(g.state.piece.x, snapshot.x)
     eq(g.state.piece.y, snapshot.y)
     eq(g.state.piece.rot, snapshot.rot)
+end)
+
+t("mid-game R arms confirmation; Enter confirms; score/lines reset only then",
+function()
+    local M, mock = load_ui()
+    mock.command_fn()
+    local g, k = M._game, mock.on_key
+    -- build a little state: one hard drop => score > 0, board filled
+    k({ key = "Space", text = " " })
+    truthy(g.state.score > 0, "have score before restart attempt")
+    k({ text = "r" })
+    eq(M._await_restart, true, "R arms")
+    truthy(g.state.score > 0, "mid-game R must NOT restart immediately")
+    -- prompt is drawn
+    mock.drawn = {}
+    M._draw()
+    local prompt = false
+    for _, d in ipairs(mock.drawn) do
+        if d.op == "print" and type(d[3]) == "string" and d[3]:find("confirm restart") then
+            prompt = true
+        end
+    end
+    truthy(prompt, "confirm banner drawn")
+    k({ key = "Enter" })
+    eq(g.state.score, 0, "Enter confirms restart")
+    eq(M._await_restart, false, "flag cleared after confirm")
+end)
+
+t("any other key cancels the pending restart and still acts", function()
+    local M, mock = load_ui()
+    mock.command_fn()
+    local g, k = M._game, mock.on_key
+    k({ key = "Space", text = " " })
+    local score_before = g.state.score
+    k({ text = "r" })
+    eq(M._await_restart, true)
+    local x0 = g.state.piece.x
+    k({ key = "Left" })
+    eq(M._await_restart, false, "Left cancelled confirmation")
+    eq(g.state.piece.x, x0 - 1, "Left still acted")
+    eq(g.state.score, score_before, "no restart happened")
+    -- Enter after cancel does nothing (no stale confirmation)
+    k({ key = "Enter" })
+    eq(g.state.score, score_before, "Enter without arming is inert")
+    -- pause also cancels and keeps pause behavior intact
+    k({ text = "r" })
+    k({ text = "p" })
+    eq(M._await_restart, false, "pause cancels confirmation")
+    truthy(g.state.paused, "pause still works")
+    eq(g.state.score, score_before, "still no restart while paused")
+end)
+
+t("held-key autorepeat of R never restarts (no repeat flag exists in events)",
+function()
+    local M, mock = load_ui()
+    mock.command_fn()
+    local g, k = M._game, mock.on_key
+    k({ key = "Space", text = " " })
+    local score_before = g.state.score
+    -- 200 autorepeat-style identical events (text present AND key-only form)
+    for _ = 1, 100 do k({ text = "r" }) end
+    for _ = 1, 100 do k({ key = "r" }) end
+    eq(g.state.score, score_before, "R autorepeat must not restart mid-game")
+    eq(M._await_restart, true, "still merely armed")
+    -- gravity keeps running while armed (no input lock)
+    local y0 = g.state.piece.y
+    for _ = 1, 30 do mock.timers[1].cb() end
+    truthy(g.state.piece.y > y0, "game stays live while confirmation pending")
+end)
+
+t("game over keeps instant R restart; confirmation state does not leak", function()
+    local M, mock = load_ui()
+    mock.command_fn()
+    local g, k = M._game, mock.on_key
+    k({ text = "r" })                 -- arm mid-game
+    g.state.over = true               -- then die with confirmation pending
+    k({ text = "r" })                 -- instant restart expected, no Enter
+    eq(g.state.over, false, "instant restart at game over")
+    eq(g.state.score, 0)
+    eq(M._await_restart, false, "instant path clears stale confirmation")
+    -- reopen resets a pending confirmation too
+    k({ text = "r" })
+    eq(M._await_restart, true)
+    mock.command_fn()
+    eq(M._await_restart, false, "reopen clears confirmation")
+end)
+
+t("Enter key event shape from Pyro (key=Enter, no text) confirms", function()
+    local M, mock = load_ui()
+    mock.command_fn()
+    local g, k = M._game, mock.on_key
+    k({ key = "Space", text = " " })
+    k({ text = "r" })
+    -- exact shape dispatch_tui_key produces for NamedKey::Enter: key set,
+    -- text absent.
+    k({ key = "Enter" })
+    eq(g.state.score, 0, "key=Enter with no text confirms")
 end)
 
 print(fails == 0 and "ALL UI TESTS PASSED" or (fails .. " FAILURES"))

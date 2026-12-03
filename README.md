@@ -44,12 +44,18 @@ to the `tetris:play` command).
 | Space             | Hard drop (+2 per cell, locks)  |
 | `c`               | Hold swap (once per piece)      |
 | `p`               | Pause / resume                  |
-| `r`               | Restart                         |
+| `r` + Enter       | Restart (mid-game needs Enter; instant at game over) |
 | `q` / Esc         | Close                           |
 
 Single-letter controls are case-insensitive (`P` and `p` both pause; the
 panel shows them uppercase), and characters delivered only through the key
 event's `key` field (no `text`) still work.
+
+To prevent accidental mid-game restarts, `r` while a game is in progress only
+shows a confirm banner; **Enter** confirms and **any other key cancels** (and
+still acts normally). Pyro key events carry no autorepeat flag, so `r` held
+down can never restart a live game — confirmation requires the distinct Enter
+key. At game over, `r` restarts instantly as before.
 
 The window shows the next queue (5), hold slot (dimmed when already used),
 score/lines/level, a ghost landing outline, and pause / game-over banners.

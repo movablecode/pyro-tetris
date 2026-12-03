@@ -52,6 +52,12 @@ M._timer = nil     -- active pyro.tui.set_interval id
 M._open = false    -- UI session active
 M._timer_ok = false -- set_interval available in this host
 M._flash = nil     -- transient status line ("paused", errors, decline note)
+-- Mid-game restart confirmation. Pyro key events carry no repeat flag
+-- (lua_vm.rs dispatch_tui_key sets only key/text/ctrl/shift/alt), so held-key
+-- autorepeat is indistinguishable from deliberate presses. R therefore only
+-- ARMS a restart and Enter (a named key autorepeat can never forge) confirms
+-- it; any other key cancels. Game over keeps instant R restart.
+M._await_restart = false
 
 local function tui() return pyro.tui end
 
@@ -125,7 +131,7 @@ M._draw = function()
     t.print(p, 16, "Arrows move/soft", 7, 0)
     t.print(p, 17, "Up/X rot CW Z CCW", 7, 0)
     t.print(p, 18, "Space drop  C hold", 7, 0)
-    t.print(p, 19, "P pause R restart", 7, 0)
+    t.print(p, 19, "P pause R+Ent rst", 7, 0)
     t.print(p, 20, "Q quit", 7, 0)
 
     if M._flash then
@@ -133,6 +139,9 @@ M._draw = function()
     end
     if g.state.paused and not g.state.over then
         t.print(BX + 4, 10, " PAUSED ", 15, 1)
+    end
+    if M._await_restart and not g.state.over then
+        t.print(BX + 1, 12, " ENTER = confirm restart ", 14, 1)
     end
     if g.state.over then
         t.print(BX + 2, 9, " GAME OVER ", 15, 4)
@@ -178,6 +187,31 @@ M._on_key = function(ev)
         M._close()
         return
     end
+    if k == "Enter" then
+        -- Enter confirms an armed mid-game restart only; it does nothing
+        -- else, so it stays free of control duties.
+        if M._await_restart then
+            M._await_restart = false
+            g:restart()
+            M._flash = "restarted"
+        end
+        M._draw()
+        return
+    end
+    if ch == "r" then
+        if g.state.over then
+            M._await_restart = false
+            g:restart()
+            M._flash = "restarted"
+        else
+            M._await_restart = true
+            M._flash = "restart? press Enter"
+        end
+        M._draw()
+        return
+    end
+    -- Any other key cancels a pending confirmation, then acts normally.
+    M._await_restart = false
     if ch == " " or k == "Space" then
         g:hard_drop()
     elseif k == "Left" then
@@ -194,9 +228,6 @@ M._on_key = function(ev)
         if not g:hold() then M._flash = "hold unavailable" end
     elseif ch == "p" then
         g:toggle_pause()
-    elseif ch == "r" then
-        g:restart()
-        M._flash = "restarted"
     end
     M._draw()
 end
@@ -209,6 +240,7 @@ M.open = function()
         return
     end
     if M._open then M._close() end
+    M._await_restart = false
     M._game = engine.new(os.time() % 2147483647)
     M._timer_ok = type(tui().set_interval) == "function"
     tui().open({ cols = M.COLS, rows = M.ROWS, title = "Tetris" }, M._on_key)
