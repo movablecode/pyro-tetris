@@ -1,6 +1,6 @@
 {
   name: "tetris"
-  version: "0.1.0"
+  version: "0.1.1"
   description: "TUI Tetris with idle gravity via main-VM TUI timers"
   author: "Pyro TUI Tetris contributors"
   min_pyro: "0.5.106"
