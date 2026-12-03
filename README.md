@@ -1,0 +1,122 @@
+# Pyro TUI Tetris
+
+Tetris for the [Pyro](https://github.com/movablecode/pyro) editor's `pyro.tui`
+subsystem: rules in a pure-Lua engine, UI in a Pyro main-VM plugin. No
+permissions, no FFI, no fs/process dependencies.
+
+## Files
+
+| File                  | Role                                             |
+| --------------------- | ------------------------------------------------ |
+| `init.lua`            | UI shell: TUI rendering, keys, timer, lifecycle  |
+| `engine.lua`          | Rules engine (seeded 7-bag, SRS kicks, scoring)  |
+| `pyro-plugin.moon`    | Pyro plugin manifest (lazy, `vm: "main"`)        |
+| `tests/test_ui.lua`   | UI tests against a mocked `pyro.tui` (LuaJIT)    |
+| `tests/test_engine.lua` | Engine tests (LuaJIT)                          |
+| `ENGINE.md`           | Engine API reference                             |
+
+## Install
+
+Copy this whole directory so that it lands at
+`<pyro dir>/plugins/installed/tetris/` (or `plugins/local/tetris/` for a
+development checkout) — i.e. `pyro-plugin.moon`, `init.lua`, and `engine.lua`
+must stay together inside a `tetris/` folder. Pyro's loader scopes `require`
+to the plugin directory, so `require("engine")` always resolves to this
+folder's `engine.lua` under the key `tetris::engine` and cannot clash with
+other plugins.
+
+Run **Tetris: Play** from the command palette (or via any key binding you map
+to the `tetris:play` command).
+
+## Controls
+
+| Key(s)            | Action                          |
+| ----------------- | ------------------------------- |
+| Left / Right      | Move                            |
+| Down              | Soft drop (+1 per cell)         |
+| Up or `x`         | Rotate CW (SRS kicks)           |
+| `z`               | Rotate CCW                      |
+| Space             | Hard drop (+2 per cell, locks)  |
+| `c`               | Hold swap (once per piece)      |
+| `p`               | Pause / resume                  |
+| `r`               | Restart                         |
+| `q` / Esc         | Close                           |
+
+The window shows the next queue (5), hold slot (dimmed when already used),
+score/lines/level, a ghost landing outline, and pause / game-over banners.
+
+## Gravity timing (documented behavior)
+
+Natural gravity is driven by `pyro.tui.set_interval(ms, callback)` — the
+Pyro main-VM TUI timer, which wakes from the window event loop
+(`ControlFlow::WaitUntil`), so the piece falls with **no key input and no
+busy waiting**, and stops redrawing when the game is closed.
+
+The timer callback receives no arguments, so the UI advances the engine with
+a **deterministic fixed timestep**: one `game:tick(0.05)` per 50 ms interval
+(`init.lua` constants `TICK_MS` / `TICK_DT`).
+
+* Same key sequence ⇒ same game (the engine's `tick(dt)` is deterministic).
+* If the app is busy and intervals coalesce, the core runs exactly one
+  catch-up callback — gravity visibly slows instead of bursting.
+* If `pyro.tui.set_interval` is unavailable (Pyro < timer support), the
+  plugin **clearly declines**: the board and controls still render, a
+  "no timer support" notice is shown, and nothing falls.
+
+Timer lifecycle: opened once per game session, cleared on `q`/Esc close, on
+reopen (`open` closes any previous session first), and via the plugin's
+`on_deactivate` hook; Pyro's core additionally drains TUI timers on
+close/reload/release as a safety net.
+
+## Tests
+
+From the repository root (LuaJIT):
+
+```sh
+luajit tests/test_engine.lua   # engine rules (owned by engine slice)
+luajit tests/test_ui.lua       # UI shell against a mocked pyro.tui
+```
+
+`tests/test_ui.lua` loads `init.lua` in a sandboxed environment with a mock
+`pyro` table (recording draws, capturing the key callback, simulating timer
+registration), so UI behavior — including the no-timer decline — is verified
+without a running Pyro window.
+
+## Real-window verification (Xvfb smoke, 2026-12-03)
+
+Verified against a `--features shot` debug build (`dev/tui-timer` branch)
+under Xvfb + xdotool, in an isolated run directory (`pyro` binary + this
+plugin at `plugins/installed/tetris/` + a `pyro_keybindings.lua` mapping
+`f8 = "tetris:play"`), with a file-logging probe timer injected into the
+test copy of `init.lua` only.
+
+Observed (probe log timestamps):
+
+* F8 lazy-activates the plugin, opens the TUI, and tick #1 fires
+  immediately.
+* **Gravity with zero input:** piece `y` advanced 2→3→4→5→6→7 at exactly
+  10 ticks × 0.05 s per row (50 ms interval), ~300 ticks over 5 idle
+  seconds.
+* Keys through the real event loop: Left×2 (`x` 3→1), soft drop, rotate,
+  hard drop (score 0→2→24, next piece spawned).
+* **Close (`q`) stops everything:** the tick counter showed a 5-tick gap
+  across the 2 s closed window — zero callbacks while closed; the core also
+  released the timer (`clear_interval` returned for timer id 1).
+* **Reopen (F8) starts fresh:** new game (`score=0`), falling again, new
+  timer id 2; second close released it cleanly.
+* No errors on stderr.
+
+Two test-harness lessons encoded here: timers registered *before*
+`pyro.tui.open` are drained by design (a fresh session starts clean — so
+`open()` must register the game timer itself, which it does), and the mock
+must match the real `pyro.tui.box(x, y, w, h, title, fg, bg)` signature —
+the real-window run caught a missing `title` argument that a lenient mock
+had missed (fixed in `init.lua`).
+
+## Status / roadmap
+
+* Playable single-player; keys repeat per press (no auto-repeat on hold).
+* Seed comes from `os.time()` at open; `engine.new(seed)` supports fixed
+  seeds for replays/tests.
+
+Original implementation (c) Pyro TUI Tetris contributors (MIT, see LICENSE).

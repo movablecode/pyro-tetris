@@ -1,0 +1,275 @@
+-- tests/test_ui.lua — UI-only tests for init.lua with a mocked pyro.tui.
+-- Never touches engine internals beyond its public API, and never requires
+-- the real Pyro binary. Run from repo root: luajit tests/test_ui.lua
+package.path = "./?.lua;" .. package.path
+
+local fails = 0
+local function t(name, fn)
+    local ok, err = pcall(fn)
+    if ok then
+        print("ok   " .. name)
+    else
+        fails = fails + 1
+        print("FAIL " .. name .. ": " .. tostring(err))
+    end
+end
+local function eq(a, b, msg)
+    if a ~= b then
+        error((msg and msg .. ": " or "") .. "expected " .. tostring(b) ..
+            ", got " .. tostring(a), 2)
+    end
+end
+local function truthy(a, msg)
+    if not a then error(msg or "expected truthy", 2) end
+end
+
+-- ---- pyro.tui mock --------------------------------------------------------
+
+local function make_mock(opts)
+    opts = opts or {}
+    local mock = {
+        drawn = {},       -- list of {op, ...} every draw call appended
+        opens = 0, closes = 0,
+        timers = {}, next_timer = 1, cleared = {},
+        alerts = {},
+        command_name = nil,
+    }
+    local tui = {}
+    local function rec(op, ...)
+        mock.drawn[#mock.drawn + 1] = { op = op, ... }
+    end
+    function tui.open(t, cb) mock.opens = mock.opens + 1; mock.on_key = cb end
+    function tui.close() mock.closes = mock.closes + 1 end
+    function tui.size() return 46, 22 end
+    function tui.clear() rec("clear") end
+    function tui.print(x, y, text, fg, bg) rec("print", x, y, text, fg, bg) end
+    function tui.fill(x, y, w, h, ch, fg, bg) rec("fill", x, y, w, h, ch, fg, bg) end
+    function tui.box(x, y, w, h, fg, bg) rec("box", x, y, w, h, fg, bg) end
+    function tui.hline() end
+    function tui.vline() end
+    if not opts.no_timers then
+        function tui.set_interval(ms, cb)
+            local id = mock.next_timer
+            mock.next_timer = mock.next_timer + 1
+            mock.timers[id] = { ms = ms, cb = cb }
+            return id
+        end
+        function tui.clear_interval(id)
+            local had = mock.timers[id] ~= nil
+            mock.timers[id] = nil
+            mock.cleared[#mock.cleared + 1] = id
+            return had
+        end
+    end
+    local pyro = {
+        tui = tui,
+        alert = function(title, body)
+            mock.alerts[#mock.alerts + 1] = title .. "|" .. body
+        end,
+        command = function(name, fn, desc)
+            mock.command_name = name
+            mock.command_fn = fn
+        end,
+    }
+    mock.pyro = pyro
+    return mock
+end
+
+-- Load init.lua fresh with a given mock; returns module table + mock.
+local function load_ui(opts)
+    local mock = make_mock(opts)
+    local env = setmetatable({ pyro = mock.pyro, os = os, package = package },
+        { __index = _G })
+    local chunk = assert(loadfile("init.lua"))
+    setfenv(chunk, env)
+    local M = chunk()
+    return M, mock
+end
+
+local function tick_count(mock)
+    local n = 0
+    for _, timer in pairs(mock.timers) do n = n + 1 end
+    return n
+end
+
+-- ---- tests ----------------------------------------------------------------
+
+t("plugin registers play command and does not auto-open", function()
+    local M, mock = load_ui()
+    eq(mock.command_name, "play")
+    eq(mock.opens, 0)
+    eq(tick_count(mock), 0)
+end)
+
+t("open() opens TUI, registers one 50ms interval, draws board+panel", function()
+    local M, mock = load_ui()
+    mock.command_fn()
+    eq(mock.opens, 1)
+    eq(tick_count(mock), 1)
+    local timer = mock.timers[1]
+    eq(timer.ms, 50)
+    -- frame + score/next/hold texts present
+    local texts = {}
+    for _, d in ipairs(mock.drawn) do
+        if d.op == "print" then texts[d[3]] = true end
+    end
+    truthy(texts["TETRIS"], "title")
+    truthy(texts["NEXT"], "next queue label")
+    truthy(texts["HOLD"], "hold label")
+    truthy(texts["SCORE 0"], "score")
+    truthy(texts["LEVEL 1"], "level")
+    -- control instructions drawn
+    truthy(texts["Q quit"], "instructions")
+end)
+
+t("interval gravity: piece falls with no input; deterministic dt", function()
+    local M, mock = load_ui()
+    mock.command_fn()
+    local g = M._game
+    local y0 = g.state.piece.y
+    -- 20 ticks = 1.0 s; level-1 interval is 0.8 s => at least one row.
+    for _ = 1, 20 do mock.timers[1].cb() end
+    truthy(g.state.piece.y > y0, "piece should have fallen")
+    -- deterministic: same dt sequence on a fresh same-seed game matches y
+    local engine = require("engine")
+    local g2 = engine.new(g.state.seed)
+    for _ = 1, 20 do g2:tick(M.TICK_DT) end
+    eq(g.state.piece.y, g2.state.piece.y, "UI dt must equal engine.tick(0.05)")
+end)
+
+t("keys: move, soft/hard drop, rotate, hold, pause, restart", function()
+    local M, mock = load_ui()
+    mock.command_fn()
+    local g, k = M._game, mock.on_key
+    local x0 = g.state.piece.x
+    k({ key = "Left" });  eq(g.state.piece.x, x0 - 1)
+    k({ key = "Right" }); eq(g.state.piece.x, x0)
+    local y0 = g.state.piece.y
+    k({ key = "Down" });  eq(g.state.piece.y, y0 + 1)
+    local rot = g.state.piece.rot
+    k({ text = "x" });    eq(g.state.piece.rot, rot % 4 + 1)
+    k({ text = "z" });    eq(g.state.piece.rot, rot)
+    local held_name = g.state.piece.name
+    k({ text = "c" });    eq(g.state.held, held_name)
+    k({ text = "p" });    truthy(g.state.paused, "paused")
+    k({ text = "r" });    eq(g.state.score, 0); eq(g.state.paused, false)
+    -- hard drop locks a piece => board gains cells
+    local before = 0
+    for y = 1, 22 do for x = 1, 10 do
+        if g.state.board[y][x] then before = before + 1 end
+    end end
+    k({ key = "Space", text = " " })
+    local after = 0
+    for y = 1, 22 do for x = 1, 10 do
+        if g.state.board[y][x] then after = after + 1 end
+    end end
+    truthy(after > before, "hard drop must lock cells")
+    truthy(g.state.score >= 0 and g.state.next[1] ~= nil, "next queue alive")
+end)
+
+t("pause stops timer gravity but keeps drawing", function()
+    local M, mock = load_ui()
+    mock.command_fn()
+    local g, k = M._game, mock.on_key
+    k({ text = "p" })
+    local y0, drops = g.state.piece.y, g.state.drop_timer
+    for _ = 1, 30 do mock.timers[1].cb() end
+    eq(g.state.piece.y, y0)
+    eq(g.state.drop_timer, drops)
+end)
+
+t("ghost and next/hold are drawn every frame", function()
+    local M, mock = load_ui()
+    mock.command_fn()
+    local g = M._game
+    -- count non-empty ghost draws: shade glyph prints when ghost is off-piece
+    mock.drawn = {}
+    M._draw()
+    local shades, piece_prints = 0, 0
+    for _, d in ipairs(mock.drawn) do
+        if d.op == "print" and type(d[3]) == "string" and d[3]:sub(1, 3) == "\226\150\145" then
+            shades = shades + 1
+        end
+        if d.op == "fill" then piece_prints = piece_prints + 1 end
+    end
+    truthy(shades >= 1 or #g:ghost_cells() == #g:cells(), "ghost drawn or at rest")
+    truthy(piece_prints >= 2, "piece/board cells filled (spawn row may hide some)")
+    eq(#g.state.next >= 5, true, "next queue visible data")
+end)
+
+t("close via q: clears interval, closes TUI, timers stop gravity", function()
+    local M, mock = load_ui()
+    mock.command_fn()
+    local g = M._game
+    mock.on_key({ key = "Escape" })
+    eq(mock.closes, 1)
+    eq(tick_count(mock), 0)
+    eq(mock.cleared[1], 1)
+    local y0 = g.state.piece.y
+    -- timer idempotence: firing the (cleared) callback must not advance
+    mock.timers[1] = { ms = 50, cb = function() M._tick() end }
+    for _ = 1, 30 do M._tick() end
+    eq(g.state.piece.y, y0, "closed UI must not advance gravity")
+end)
+
+t("reopen: old timer cleared, exactly one timer remains, fresh game", function()
+    local M, mock = load_ui()
+    mock.command_fn()
+    local seed1 = M._game.state.seed
+    mock.command_fn() -- reopen while open
+    eq(mock.closes, 1, "reopen closes previous session")
+    eq(tick_count(mock), 1, "exactly one live timer after reopen")
+    eq(mock.cleared[1], 1, "previous interval cleared")
+    truthy(M._game ~= nil)
+    eq(M._game.state.score, 0, "fresh game on reopen")
+end)
+
+t("on_deactivate closes UI and clears timer", function()
+    local M, mock = load_ui()
+    mock.command_fn()
+    M.on_deactivate()
+    eq(mock.closes, 1)
+    eq(tick_count(mock), 0)
+end)
+
+t("missing timer API: declines clearly, keys still work, no timer made",
+function()
+    local M, mock = load_ui({ no_timers = true })
+    mock.command_fn()
+    eq(mock.opens, 1, "TUI still opens")
+    eq(tick_count(mock), 0, "no timers when unsupported")
+    local found = false
+    for _, d in ipairs(mock.drawn) do
+        if d.op == "print" and type(d[3]) == "string" and d[3]:find("no timer support") then
+            found = true
+        end
+    end
+    truthy(found, "visible decline message")
+    local g = M._game
+    local x0 = g.state.piece.x
+    mock.on_key({ key = "Left" })
+    eq(g.state.piece.x, x0 - 1, "input still works")
+    -- nothing can fall: no live timer exists, so _tick is never scheduled
+    eq(tick_count(mock), 0, "still no timers")
+    eq(g.state.piece.y, 2, "piece has not fallen without timers")
+end)
+
+t("game over state is drawn and R restarts", function()
+    local M, mock = load_ui()
+    mock.command_fn()
+    local g = M._game
+    g.state.over = true
+    mock.drawn = {}
+    M._draw()
+    local over = false
+    for _, d in ipairs(mock.drawn) do
+        if d.op == "print" and d[3] == " GAME OVER " then over = true end
+    end
+    truthy(over, "game over banner")
+    mock.on_key({ text = "r" })
+    eq(g.state.over, false, "restart clears over")
+    eq(g.state.score, 0)
+end)
+
+print(fails == 0 and "ALL UI TESTS PASSED" or (fails .. " FAILURES"))
+os.exit(fails == 0 and 0 or 1)
