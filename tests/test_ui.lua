@@ -38,7 +38,7 @@ local function make_mock(opts)
     local function rec(op, ...)
         mock.drawn[#mock.drawn + 1] = { op = op, ... }
     end
-    function tui.open(t, cb) mock.opens = mock.opens + 1; mock.on_key = cb end
+    function tui.open(t, cb) mock.opens = mock.opens + 1; mock.last_open = t; mock.on_key = cb end
     function tui.close() mock.closes = mock.closes + 1 end
     function tui.size() return 46, 22 end
     function tui.clear() rec("clear") end
@@ -183,18 +183,37 @@ t("ghost and next/hold are drawn every frame", function()
     local M, mock = load_ui()
     mock.command_fn()
     local g = M._game
-    -- count non-empty ghost draws: shade glyph prints when ghost is off-piece
+    -- ghost cells render as solid dark-background fills (2x1, space glyph)
     mock.drawn = {}
     M._draw()
-    local shades, piece_prints = 0, 0
-    for _, d in ipairs(mock.drawn) do
-        if d.op == "print" and type(d[3]) == "string" and d[3]:sub(1, 3) == "\226\150\145" then
-            shades = shades + 1
+    local engine = require("engine")
+    local COLORS_GHOST = { I = 3, J = 1, L = 6, O = 6, S = 2, T = 5, Z = 4 }
+    local ghost_fills, piece_fills = 0, 0
+    local occupied = {}
+    for _, c in ipairs(g:cells()) do occupied[c.x .. "," .. c.y] = true end
+    for _, c in ipairs(g:ghost_cells()) do
+        if c.y > engine.HIDDEN_ROWS and not occupied[c.x .. "," .. c.y]
+            and not g.state.board[c.y][c.x] then
+            local gx = 2 + (c.x - 1) * 2
+            local gy = 1 + (c.y - engine.HIDDEN_ROWS - 1)
+            for _, d in ipairs(mock.drawn) do
+                if d.op == "fill" and d[1] == gx and d[2] == gy and d[3] == 2
+                    and d[4] == 1 and d[5] == " " and d[7] == COLORS_GHOST[g.state.piece.name] then
+                    ghost_fills = ghost_fills + 1
+                end
+            end
         end
-        if d.op == "fill" then piece_prints = piece_prints + 1 end
     end
-    truthy(shades >= 1 or #g:ghost_cells() == #g:cells(), "ghost drawn or at rest")
-    truthy(piece_prints >= 2, "piece/board cells filled (spawn row may hide some)")
+    for _, d in ipairs(mock.drawn) do
+        if d.op == "fill" and d[3] == 2 and d[4] == 1 then piece_fills = piece_fills + 1 end
+    end
+    local ghost_expected = 0
+    for _, c in ipairs(g:ghost_cells()) do
+        if c.y > engine.HIDDEN_ROWS and not occupied[c.x .. "," .. c.y]
+            and not g.state.board[c.y][c.x] then ghost_expected = ghost_expected + 1 end
+    end
+    eq(ghost_fills, ghost_expected, "every off-piece ghost cell is a dark solid fill")
+    truthy(piece_fills >= 2, "piece/board cells filled (spawn row may hide some)")
     eq(#g.state.next >= 5, true, "next queue visible data")
 end)
 
@@ -468,7 +487,7 @@ function()
     local texts = printed_texts(mock)
     local flash_row, overlay = false, false
     for _, d in ipairs(mock.drawn) do
-        if d.op == "print" and d[3] == "paused" and d[2] == require("engine").VISIBLE_ROWS then
+        if d.op == "print" and d[3] == "paused" and d[2] == M.FLASH_ROW then
             flash_row = true
         end
         if d.op == "print" and d[3] == " PAUSED " then overlay = true end
@@ -641,6 +660,85 @@ function()
     eq(g.state.lines, 1, "clear happened on a cancel press")
     eq(M._flash, "restart cancelled", "restart-related note preserved")
     eq(M._await_restart, false)
+end)
+
+-- Render-geometry regression (user screenshot): live/locked/next blocks
+-- collapsed to thin dashes and the ghost to dotted shade because glyph
+-- rendering of U+2588/U+2591 depends on host font coverage; the last board
+-- row also shared the frame's bottom border (old box height VISIBLE_ROWS+1
+-- put the border on row 20, through the last playfield row). Cells are now
+-- 2x1 space fills on colored backgrounds and the frame ends at row 21.
+t("solid space fills only; frame encloses playfield; bottom row clear of border",
+function()
+    local engine = require("engine")
+    local M, mock = load_ui()
+    mock.command_fn()
+    local g = M._game
+    -- deterministic locked cells: full bottom row + one cell above it
+    for x = 1, engine.WIDTH do g.state.board[engine.ROWS][x] = "I" end
+    g.state.board[engine.ROWS - 1][1] = "O"
+    M._flash = "LINE CLEARED"
+    mock.drawn = {}
+    M._draw()
+
+    -- window geometry: frame rows 0..21, status row 22, window 0..22
+    eq(M.ROWS, engine.VISIBLE_ROWS + 3, "window height covers status row")
+    eq(M.FLASH_ROW, engine.VISIBLE_ROWS + 2, "status row sits below the frame")
+
+    -- exactly one frame, bottom border on row 21 (not 20 = last playfield row)
+    local box
+    for _, d in ipairs(mock.drawn) do
+        if d.op == "box" then
+            truthy(not box, "exactly one frame per draw")
+            box = d
+        end
+    end
+    truthy(box, "frame drawn")
+    eq(box[1], 1, "frame x")
+    eq(box[2], 0, "frame y")
+    eq(box[3], engine.WIDTH * 2 + 2, "frame width")
+    eq(box[4], engine.VISIBLE_ROWS + 2, "frame height keeps border off row 20")
+    eq(box[2] + box[4] - 1, 21, "bottom border row")
+
+    -- occupancy + color: every locked cell has its exact 2x1 space fill
+    local function filled(x, y, bg)
+        local cx = 2 + (x - 1) * 2
+        local cy = 1 + (y - engine.HIDDEN_ROWS - 1)
+        for _, d in ipairs(mock.drawn) do
+            if d.op == "fill" and d[1] == cx and d[2] == cy and d[3] == 2
+                and d[4] == 1 and d[5] == " " and d[7] == bg then return true end
+        end
+        return false
+    end
+    for x = 1, engine.WIDTH do
+        truthy(filled(x, engine.ROWS, 11), "bottom-row I cell painted on row 20")
+    end
+    truthy(filled(1, engine.ROWS - 1, 14), "row-21 O cell painted inside frame")
+
+    -- no board-column cell fill ever touches border rows 0 or 21, and every
+    -- fill is a space (background-painted): no block/shade glyphs anywhere
+    for _, d in ipairs(mock.drawn) do
+        if d.op == "fill" then
+            eq(d[5], " ", "cell fills paint backgrounds, never glyphs")
+            if d[3] == 2 and d[4] == 1 and d[1] >= 2
+                and d[1] < 2 + engine.WIDTH * 2 then
+                truthy(d[2] > 0 and d[2] < 21,
+                    "board cell fill on border row " .. tostring(d[2]))
+            end
+        elseif d.op == "print" then
+            local s = d[3]
+            truthy(not s:find("\226\150\172") and not s:find("\226\150\145"),
+                "no U+2588/U+2591 glyphs in printed text: " .. s)
+        end
+    end
+
+    -- status flash prints on row 22, outside the frame entirely
+    local flash_ok = false
+    for _, d in ipairs(mock.drawn) do
+        if d.op == "print" and d[2] == M.FLASH_ROW
+            and d[3] == "LINE CLEARED" then flash_ok = true end
+    end
+    truthy(flash_ok, "flash on the status row below the bottom border")
 end)
 
 print(fails == 0 and "ALL UI TESTS PASSED" or (fails .. " FAILURES"))

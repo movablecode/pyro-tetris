@@ -144,10 +144,16 @@ had missed (fixed in `init.lua`).
 
 ## Release package
 
-Current version: **0.1.1** (changes over 0.1.0, all UI-level: case-insensitive
-single-letter controls; Enter-confirmed mid-game restart; status-line feedback
-for pause/resume/restart/hold; line-clear and level-up messages shown exactly
-once per event). No gameplay, engine, or packaging-format changes.
+Current version: **0.1.2** (changes over 0.1.1, all rendering-level: board,
+ghost, next and hold cells are painted as 2x1 space fills on colored
+backgrounds instead of U+2588/U+2591 glyphs — host-font-independent solid
+blocks and a muted dark-background ghost; the board frame's bottom border no
+longer paints through the last playfield row (frame height `VISIBLE_ROWS+2`);
+status flashes moved to their own row below the frame. Earlier 0.1.1 UI-level
+changes: case-insensitive single-letter controls; Enter-confirmed mid-game
+restart; status-line feedback for pause/resume/restart/hold; line-clear and
+level-up messages shown exactly once per event). No gameplay, engine, or
+packaging-format changes.
 
 The release artifact is a `.tar.gz` whose entries sit under a single
 `tetris/` wrapper folder containing `pyro-plugin.moon` at its root:

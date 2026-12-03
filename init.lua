@@ -26,10 +26,17 @@ local M = {}
 
 M.TICK_MS = 50      -- TUI timer interval (ms), within the clamped 16..60000
 M.TICK_DT = 0.05    -- deterministic gravity seconds advanced per interval
-M.COLS = 46
-M.ROWS = 22
+-- ROWS: frame occupies rows 0..21 (borders at 0 and 21, playfield rows
+-- 1..20) plus a dedicated status row 22. The status row lives OUTSIDE the
+-- frame so the flash can never scribble over the bottom playfield row.
+M.ROWS = 23
+M.FLASH_ROW = 22    -- == engine.VISIBLE_ROWS + 2
 
--- Piece color pairs (CGA/DOS indices, engine piece name -> {fg, ghost?}).
+-- Piece colors (CGA/DOS indices, engine piece name). Cells are painted as
+-- solid cell BACKGROUNDS (fill with a space char): glyph rendering of
+-- U+2588/U+2591 depends on the host font and can collapse to thin bars or
+-- dotted textures. fg = bright index for live/locked/next swatches, ghost =
+-- the same hue's dark index (8 lower) for a muted but distinct preview.
 local COLORS = {
     I = { fg = 11, ghost = 3 },
     J = { fg = 9,  ghost = 1 },
@@ -40,12 +47,10 @@ local COLORS = {
     Z = { fg = 12, ghost = 4 },
 }
 
-local BLOCK = "\226\150\172"                  -- U+2588 full block
-local SHADE = "\226\150\145\226\150\145"  -- U+2591 light shade x2 (ghost)
-
 -- Playfield origin (1-based TUI coords) and side-panel column.
 local BX, BY = 2, 1
 local PANEL_X = 26
+M.COLS = 46
 
 M._game = nil      -- engine.Game instance (exposed for tests)
 M._timer = nil     -- active pyro.tui.set_interval id
@@ -61,10 +66,12 @@ M._await_restart = false
 
 local function tui() return pyro.tui end
 
-local function cell_fill(cx, cy, name, fg)
-    -- One board cell = two columns of blocks for a square aspect.
+local function cell_fill(cx, cy, bg)
+    -- One board cell = two columns of solid background, square aspect. Space
+    -- glyph on a colored background: no font coverage needed, so the cell is
+    -- a solid rectangle on every host (see COLORS note on why not U+2588).
     tui().fill(BX + (cx - 1) * 2, BY + (cy - engine.HIDDEN_ROWS - 1), 2, 1,
-        BLOCK, fg, 0)
+        " ", 7, bg)
 end
 
 M._draw = function()
@@ -73,13 +80,15 @@ M._draw = function()
     local t = tui()
     t.clear(7, 0)
 
-    -- board frame + playfield (real signature: x, y, w, h, title, fg, bg)
-    t.box(BX - 1, 0, engine.WIDTH * 2 + 2, engine.VISIBLE_ROWS + 1,
+    -- board frame + playfield (real signature: x, y, w, h, title, fg, bg);
+    -- height VISIBLE_ROWS+2 keeps the bottom border at row 21, below the
+    -- last playfield row (row 20) instead of painting through it
+    t.box(BX - 1, 0, engine.WIDTH * 2 + 2, engine.VISIBLE_ROWS + 2,
         "TETRIS", 8, 0)
     for y = engine.HIDDEN_ROWS + 1, engine.ROWS do
         for x = 1, engine.WIDTH do
             local kind = g.state.board[y][x]
-            if kind then cell_fill(x, y, kind, COLORS[kind].fg) end
+            if kind then cell_fill(x, y, COLORS[kind].fg) end
         end
     end
 
@@ -95,14 +104,15 @@ M._draw = function()
                 and not occupied[c.x .. "," .. c.y]
                 and not g.state.board[c.y][c.x] then
                 local col = COLORS[g.state.piece.name]
-                t.print(BX + (c.x - 1) * 2, BY + (c.y - engine.HIDDEN_ROWS - 1),
-                    SHADE, col.ghost, 0)
+                -- ghost: solid DARK background (muted, same hue), never a
+                -- shade glyph whose texture depends on the font
+                t.fill(BX + (c.x - 1) * 2, BY + (c.y - engine.HIDDEN_ROWS - 1),
+                    2, 1, " ", 7, col.ghost)
             end
         end
         for _, c in ipairs(g:cells()) do
             if c.y > engine.HIDDEN_ROWS then
-                cell_fill(c.x, c.y, g.state.piece.name,
-                    COLORS[g.state.piece.name].fg)
+                cell_fill(c.x, c.y, COLORS[g.state.piece.name].fg)
             end
         end
     end
@@ -117,15 +127,20 @@ M._draw = function()
     t.print(p, 6, "NEXT", 15, 0)
     for i = 1, math.min(5, #g.state.next) do
         local name = g.state.next[i]
-        t.print(p, 6 + i, "\226\150\172\226\150\172 " .. name, COLORS[name].fg, 0)
+        t.fill(p, 6 + i, 2, 1, " ", 7, COLORS[name].fg)
+        t.print(p + 3, 6 + i, name, COLORS[name].fg, 0)
     end
 
     t.print(p, 13, "HOLD", 15, 0)
     if g.state.held then
-        local dimmed = g.state.can_hold and COLORS[g.state.held].fg or 8
-        t.print(p, 14, "\226\150\172\226\150\172 " .. g.state.held, dimmed, 0)
+        -- solid swatch; dark variant while hold is spent (same language as
+        -- the ghost preview: "not currently available")
+        local col = COLORS[g.state.held]
+        local bg = g.state.can_hold and col.fg or col.ghost
+        t.fill(p, 14, 2, 1, " ", 7, bg)
+        t.print(p + 3, 14, g.state.held, g.state.can_hold and col.fg or 8, 0)
     else
-        t.print(p, 14, "--", 8, 0)
+        t.print(p + 3, 14, "--", 8, 0)
     end
 
     t.print(p, 16, "Arrows move/soft", 7, 0)
@@ -135,7 +150,7 @@ M._draw = function()
     t.print(p, 20, "Q quit", 7, 0)
 
     if M._flash then
-        t.print(2, engine.VISIBLE_ROWS, M._flash, 14, 0)
+        t.print(2, M.FLASH_ROW, M._flash, 14, 0)
     end
     if g.state.paused and not g.state.over then
         t.print(BX + 4, 10, " PAUSED ", 15, 1)
