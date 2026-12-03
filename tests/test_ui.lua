@@ -546,5 +546,102 @@ t("Enter without pending confirmation is silent and inert", function()
     eq(g.state.score, score, "inert")
 end)
 
+-- Force a guaranteed bottom-row line clear: fill row ROWS everywhere EXCEPT
+-- the columns the current piece's bottom cells would occupy, then lower the
+-- piece so its bottom row lands exactly on ROWS. The next lock clears one
+-- line deterministically for any piece/seed. Uses only public state/methods
+-- the UI itself already reads (state.board, state.piece, g:cells()).
+local function arm_bottom_clear(g)
+    local engine = require("engine")
+    local maxy = 0
+    for _, c in ipairs(g:cells()) do if c.y > maxy then maxy = c.y end end
+    local gap = {}
+    for _, c in ipairs(g:cells()) do
+        if c.y == maxy then gap[c.x] = true end
+    end
+    local row = engine.ROWS
+    for x = 1, engine.WIDTH do
+        g.state.board[row][x] = (not gap[x]) and "I" or nil
+    end
+    g.state.piece.y = g.state.piece.y + (row - maxy)
+end
+
+t("line clear reported once per real clear, never from stale last_clear",
+function()
+    local M, mock = load_ui()
+    mock.command_fn()
+    local g, k = M._game, mock.on_key
+    arm_bottom_clear(g)
+    k({ key = "Space", text = " " })
+    eq(g.state.lines, 1, "one line cleared")
+    eq(M._flash, "LINE CLEARED", "clear flash on locking key")
+    eq(g.state.last_clear, 1, "stale field present for the tick phase below")
+    -- stale-refire check: empty board, last_clear still 1, 50 live ticks
+    M._flash = nil
+    for y = 1, require("engine").ROWS do
+        for x = 1, require("engine").WIDTH do g.state.board[y][x] = nil end
+    end
+    for _ = 1, 50 do mock.timers[1].cb() end
+    eq(M._flash, nil, "no repaint from stale last_clear during repeated ticks")
+    eq(g.state.last_clear, 1, "(last_clear indeed persisted, as documented)")
+    -- second real clear is reported again, exactly once, on the tick that
+    -- locks it (via gravity, not a key): arm clear, tick until lock.
+    arm_bottom_clear(g)
+    local n = 0
+    while g.state.lines == 1 and n < 400 do mock.timers[1].cb(); n = n + 1 end
+    eq(g.state.lines, 2, "gravity-tick lock cleared")
+    eq(M._flash, "LINE CLEARED", "flash set by the clearing tick")
+    M._flash = nil
+    local y_at = n
+    for _ = 1, 50 do mock.timers[1].cb() end
+    eq(M._flash, nil, "not repainted on later ticks (from tick #" .. y_at .. ")")
+end)
+
+t("level-up reported once as LEVEL n; multi-line uses aggregate delta",
+function()
+    local M, mock = load_ui()
+    mock.command_fn()
+    local g, k = M._game, mock.on_key
+    g.state.lines = 9
+    arm_bottom_clear(g)
+    k({ key = "Space", text = " " })
+    eq(g.state.lines, 10)
+    eq(g.state.level, 2, "engine leveled up")
+    eq(M._flash, "LEVEL 2", "level-up takes the flash")
+    -- aggregate: no further flash while counters are stable
+    M._flash = nil
+    for _ = 1, 40 do mock.timers[1].cb() end
+    eq(M._flash, nil)
+end)
+
+t("restart resets counters without any stale line flash", function()
+    local M, mock = load_ui()
+    mock.command_fn()
+    local g, k = M._game, mock.on_key
+    arm_bottom_clear(g)
+    k({ key = "Space", text = " " })
+    eq(g.state.lines, 1)
+    k({ text = "r" })
+    k({ key = "Enter" })
+    eq(M._flash, "restarted", "restart note wins")
+    eq(g.state.lines, 0)
+    M._flash = nil
+    for _ = 1, 60 do mock.timers[1].cb() end
+    eq(M._flash, nil, "no stale clear flash after restart")
+end)
+
+t("existing notes keep priority over clear deltas on the same press",
+function()
+    local M, mock = load_ui()
+    mock.command_fn()
+    local g, k = M._game, mock.on_key
+    k({ text = "r" })                -- arm; hard drop cancels AND may clear
+    arm_bottom_clear(g)
+    k({ key = "Space", text = " " })
+    eq(g.state.lines, 1, "clear happened on a cancel press")
+    eq(M._flash, "restart cancelled", "restart-related note preserved")
+    eq(M._await_restart, false)
+end)
+
 print(fails == 0 and "ALL UI TESTS PASSED" or (fails .. " FAILURES"))
 os.exit(fails == 0 and 0 or 1)

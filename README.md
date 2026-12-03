@@ -59,8 +59,12 @@ key. At game over, `r` restarts instantly as before.
 
 A one-line status message at the bottom of the board gives unobtrusive
 feedback — `paused` / `resumed`, `restart? press Enter`, `restart cancelled`,
-`restarted`, `hold unavailable` — cleared by the next key press. It never
-overlaps the pause or game-over banners and shows nothing at game over.
+`restarted`, `hold unavailable` — cleared by the next key press. Line-clear
+and level-up results (`LINE CLEARED`, `2 LINES CLEARED`, `TETRIS!`,
+`LEVEL n`) are detected from stable score/lines/level counter deltas and
+therefore appear exactly once per actual event, never repeatedly as the
+status row repaints. The message never overlaps the pause or game-over
+banners and shows nothing at game over.
 
 The window shows the next queue (5), hold slot (dimmed when already used),
 score/lines/level, a ghost landing outline, and pause / game-over banners.
@@ -99,8 +103,8 @@ lua5.1  tests/test_engine.lua  # same engine suite under Lua 5.1
 luajit tests/test_ui.lua       # UI shell against a mocked pyro.tui
 ```
 
-Current status: 35 engine tests (pass under both LuaJIT and Lua 5.1),
-11 UI tests (LuaJIT).
+Current status: 35 engine tests and 29 UI tests (all pass under both
+LuaJIT and Lua 5.1).
 
 `tests/test_ui.lua` loads `init.lua` in a sandboxed environment with a mock
 `pyro` table (recording draws, capturing the key callback, simulating timer

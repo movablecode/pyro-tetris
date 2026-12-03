@@ -149,12 +149,37 @@ M._draw = function()
     end
 end
 
+-- Line-clear / level-up feedback, exactly once per real change: snapshot the
+-- stable counters (lines, level) before each gravity tick or key action and
+-- diff after. NEVER read state.last_clear: it persists until the next lock,
+-- so a poller would repaint a stale message on every tick. Called with the
+-- flash already owned by a more actionable note, that note simply wins.
+M._flash_clears = function(before_lines, before_level)
+    local s = M._game and M._game.state
+    if not s then return end
+    if s.level > before_level then
+        M._flash = "LEVEL " .. s.level
+    elseif s.lines > before_lines then
+        local n = s.lines - before_lines
+        if n == 4 then
+            M._flash = "TETRIS!"
+        elseif n == 1 then
+            M._flash = "LINE CLEARED"
+        else
+            M._flash = n .. " LINES CLEARED"
+        end
+    end
+end
+
 -- Advance deterministic gravity quantum and repaint. Safe when closed/over:
 -- engine.tick itself ignores paused/over states.
 M._tick = function()
     if not M._open then return end
-    if M._game and not M._game.state.over and not M._game.state.paused then
-        M._game:tick(M.TICK_DT)
+    local g = M._game
+    if g and not g.state.over and not g.state.paused then
+        local l, lv = g.state.lines, g.state.level
+        g:tick(M.TICK_DT)
+        M._flash_clears(l, lv)
     end
     M._draw()
 end
@@ -210,6 +235,9 @@ M._on_key = function(ev)
         M._draw()
         return
     end
+    -- Counter snapshot for clear detection (see _flash_clears). The Enter/r
+    -- branches above already returned; they only ever lower the counters.
+    local snap_lines, snap_level = g.state.lines, g.state.level
     -- Any other key cancels a pending confirmation (with a clear note) and
     -- still acts normally. A more actionable flash from the key's own action
     -- below (e.g. "hold unavailable") intentionally overrides the note.
@@ -239,6 +267,7 @@ M._on_key = function(ev)
             M._flash = g:toggle_pause() and "paused" or "resumed"
         end
     end
+    if not M._flash then M._flash_clears(snap_lines, snap_level) end
     M._draw()
 end
 
