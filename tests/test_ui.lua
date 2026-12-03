@@ -271,5 +271,79 @@ t("game over state is drawn and R restarts", function()
     eq(g.state.score, 0)
 end)
 
+t("uppercase keys work: P pause, R restart, C hold, X/Z rotate (panel advertises uppercase)",
+function()
+    local M, mock = load_ui()
+    mock.command_fn()
+    local g, k = M._game, mock.on_key
+    k({ text = "P" })
+    truthy(g.state.paused, "shift+p must pause")
+    local y0, drops = g.state.piece.y, g.state.drop_timer
+    for _ = 1, 30 do mock.timers[1].cb() end
+    eq(g.state.piece.y, y0, "still paused via uppercase")
+    eq(g.state.drop_timer, drops)
+    k({ text = "P" })
+    eq(g.state.paused, false, "shift+p again resumes")
+    local to_hold = g.state.piece.name
+    k({ text = "C" })
+    eq(g.state.held, to_hold, "shift+c holds")
+    local rot = g.state.piece.rot
+    k({ text = "X" })
+    eq(g.state.piece.rot, rot % 4 + 1, "shift+x rotates CW")
+    k({ text = "Z" })
+    eq(g.state.piece.rot, rot, "shift+z rotates back CCW")
+    eq(g.state.can_hold, false, "hold consumed")
+    k({ text = "R" })
+    eq(g.state.paused, false, "shift+r restarts out of pause")
+    eq(g.state.score, 0)
+    eq(g.state.can_hold, true, "restart resets hold")
+end)
+
+t("character keys delivered only via ev.key (no ev.text) are handled",
+function()
+    local M, mock = load_ui()
+    mock.command_fn()
+    local g, k = M._game, mock.on_key
+    local rot = g.state.piece.rot
+    k({ key = "x" })
+    eq(g.state.piece.rot, rot % 4 + 1, "x via key field rotates")
+    k({ key = "P" })
+    truthy(g.state.paused, "P via key field pauses")
+    k({ key = "p" })
+    eq(g.state.paused, false, "p via key field resumes")
+    k({ key = "r" })
+    eq(g.state.score, 0, "r via key field restarts")
+end)
+
+t("uppercase Q closes: clears interval and closes TUI", function()
+    local M, mock = load_ui()
+    mock.command_fn()
+    mock.on_key({ text = "Q" })
+    eq(mock.closes, 1)
+    eq(tick_count(mock), 0)
+    eq(mock.cleared[1], 1, "interval cleared")
+    -- and via key-only event
+    mock.command_fn()
+    mock.on_key({ key = "Q" })
+    eq(mock.closes, 2, "Q via key field closes too")
+end)
+
+t("unknown keys are ignored: state unchanged, UI stays open", function()
+    local M, mock = load_ui()
+    mock.command_fn()
+    local g = M._game
+    local snapshot = { x = g.state.piece.x, y = g.state.piece.y,
+        rot = g.state.piece.rot, score = g.state.score }
+    for _, ev in ipairs({ { text = "m" }, { text = "M" }, { key = "F1" },
+        { text = "P " }, { key = "p", text = "pP" } }) do
+        mock.on_key(ev)
+    end
+    eq(mock.closes, 0, "no close on unknown key")
+    eq(g.state.paused, false, "multi-char text like 'P ' is not pause")
+    eq(g.state.piece.x, snapshot.x)
+    eq(g.state.piece.y, snapshot.y)
+    eq(g.state.piece.rot, snapshot.rot)
+end)
+
 print(fails == 0 and "ALL UI TESTS PASSED" or (fails .. " FAILURES"))
 os.exit(fails == 0 and 0 or 1)

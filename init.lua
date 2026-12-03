@@ -163,12 +163,22 @@ M._on_key = function(ev)
     local g = M._game
     if not g or not M._open then return end
     local k, txt = ev.key, ev.text
+    -- Single-character controls are case-insensitive: the panel advertises
+    -- "P pause R restart", and shifted keys or Caps Lock deliver "P"/"R".
+    -- Some terminals deliver the character only in ev.key, so use that as a
+    -- fallback when ev.text is absent.
+    local ch
+    if type(txt) == "string" and #txt == 1 then
+        ch = txt:lower()
+    elseif txt == nil and type(k) == "string" and #k == 1 then
+        ch = k:lower()
+    end
     M._flash = nil
-    if k == "q" or (txt == "q") or k == "Escape" then
+    if ch == "q" or k == "Escape" then
         M._close()
         return
     end
-    if txt == " " or k == "Space" then
+    if ch == " " or k == "Space" then
         g:hard_drop()
     elseif k == "Left" then
         g:move(-1)
@@ -176,15 +186,15 @@ M._on_key = function(ev)
         g:move(1)
     elseif k == "Down" then
         g:soft_drop()
-    elseif k == "Up" or txt == "x" or txt == "X" then
+    elseif k == "Up" or ch == "x" then
         g:rotate(1)
-    elseif txt == "z" or txt == "Z" then
+    elseif ch == "z" then
         g:rotate(-1)
-    elseif txt == "c" then
+    elseif ch == "c" then
         if not g:hold() then M._flash = "hold unavailable" end
-    elseif txt == "p" then
+    elseif ch == "p" then
         g:toggle_pause()
-    elseif txt == "r" then
+    elseif ch == "r" then
         g:restart()
         M._flash = "restarted"
     end
