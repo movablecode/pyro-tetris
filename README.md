@@ -4,6 +4,8 @@ Tetris for the [Pyro](https://github.com/movablecode/pyro) editor's `pyro.tui`
 subsystem: rules in a pure-Lua engine, UI in a Pyro main-VM plugin. No
 permissions, no FFI, no fs/process dependencies.
 
+![tetris screenshot](docs/screenshot.png)
+
 **Requires Pyro >= 0.5.106** (`min_pyro` in the manifest): the plugin needs
 the main-VM TUI timer API (`pyro.tui.set_interval` / `clear_interval`) for
 idle gravity. On older Pyro builds the plugin still loads and declines
